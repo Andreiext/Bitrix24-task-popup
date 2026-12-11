@@ -1,0 +1,7 @@
+config.ini
+popup.log
+popup_state.txt
+state.json
+*.lnk
+*.exe
+*.zip
