@@ -259,9 +259,11 @@ function Show-TaskWindow($t, [string]$header, [bool]$demo) {
     return $f
 }
 
-function Show-TaskList($tasks, [string]$caption) {
+function Show-TaskList($tasks, [string]$caption, [bool]$replace = $false) {
     # Одно окно со списком. Если оно уже открыто — дополняем его.
+    # $replace: список полностью приводится к $tasks (лишние строки убираются).
     $f = $script:ListForm
+    if ($replace -and (-not $f -or $f.IsDisposed)) { return }
     $isNew = $false
     if (-not $f -or $f.IsDisposed) {
         $isNew = $true
@@ -321,6 +323,22 @@ function Show-TaskList($tasks, [string]$caption) {
         $script:ListView = $lv
     }
     $lv = $script:ListView
+    $lv.BeginUpdate()
+    if ($replace) {
+        $want = @{}
+        foreach ($t in $tasks) { $want[[string]$t.id] = $t }
+        foreach ($it in @($lv.Items)) {
+            $id = [string]$it.Tag.id
+            if (-not $want.ContainsKey($id)) { $lv.Items.Remove($it); continue }
+            # обновить данные строки (статус, срок могли измениться)
+            $t = $want[$id]
+            $it.Tag = $t
+            $it.SubItems[1].Text = [string]$t.title
+            $it.SubItems[2].Text = (Creator-Name $t)
+            $it.SubItems[3].Text = (Fmt-Date $t.deadline)
+            $it.SubItems[4].Text = (Status-Name $t)
+        }
+    }
     $have = @{}
     foreach ($it in $lv.Items) { $have[[string]$it.Tag.id] = 1 }
     $added = 0
@@ -335,6 +353,8 @@ function Show-TaskList($tasks, [string]$caption) {
         [void]$lv.Items.Add($it)
         $added++
     }
+    $lv.EndUpdate()
+    if ($replace -and $lv.Items.Count -eq 0) { $f.Close(); return }
     $f.Text = $caption + ': ' + $lv.Items.Count
     if ($isNew) { $f.Show(); Add-Attention $f }
     elseif ($added -gt 0) { $f.Flash(8); Play-Sound }
@@ -360,7 +380,9 @@ function Show-New($tasks) {
     if ($rest.Count) { Show-TaskList $rest 'Новые задачи' }
 }
 
-function Show-Existing {
+function Show-Existing([bool]$refresh = $false) {
+    # $refresh: только обновить уже открытый список, не открывать новый
+    if ($refresh -and (-not $script:ListForm -or $script:ListForm.IsDisposed)) { return }
     $sts = @()
     foreach ($s in ((Cfg 'bitrix.existing_statuses' '1,2') -split '[,; ]+')) { if ($s -match '^\d+$') { $sts += [int]$s } }
     if ($sts.Count -eq 0) { return }
@@ -368,8 +390,10 @@ function Show-Existing {
     $onScreen = @{}
     foreach ($w in $script:Open) { if ($w.Text -match '#(\d+)$') { $onScreen[$matches[1]] = 1 } }
     $list = @($tasks | Where-Object { -not $onScreen.ContainsKey([string]$_.id) })
+    if ($refresh) { Show-TaskList $list 'Мои незакрытые задачи' $true; return }
     Write-Log ('Незакрытых задач: ' + $list.Count)
-    if ($list.Count) { Show-TaskList $list 'Мои незакрытые задачи' }
+    if ($list.Count) { Show-TaskList $list 'Мои незакрытые задачи' $true }
+    if ($list.Count -and -not $script:ListForm) { Show-TaskList $list 'Мои незакрытые задачи' }
 }
 
 $script:Busy = $false
@@ -398,7 +422,10 @@ function Do-Check([bool]$withExisting) {
                 Show-New $new
             }
         }
-        if ($withExisting -and (CfgBool 'bitrix.show_existing' $true)) { Show-Existing }
+        if (CfgBool 'bitrix.show_existing' $true) {
+            if ($withExisting) { Show-Existing $false }   # запуск / «Проверить сейчас»: открыть список
+            else { Show-Existing $true }                 # плановая проверка: обновить открытый список
+        }
         if ($script:ErrShown) { Write-Log 'Связь восстановлена' }
         $script:ErrShown = $false
         if ($script:Tray) { $script:Tray.Text = 'Задачи Битрикс24 — работает' }
