@@ -159,6 +159,30 @@ function Fmt-Date($s) {
 }
 $StatusNames = @{ '1'='Новая'; '2'='Ждёт выполнения'; '3'='Выполняется'; '4'='Ждёт контроля'; '5'='Завершена'; '6'='Отложена'; '7'='Отклонена' }
 function Status-Name($t) { $n = $StatusNames[[string]$t.status]; if ($n) { return $n } else { return [string]$t.status } }
+function Parse-Date($v) {
+    if (-not $v) { return $null }
+    try { return [DateTimeOffset]::Parse([string]$v) } catch { return $null }
+}
+# Категория задачи: overdue (просрочена) > new (новая) > active (в работе) > old (ждёт давно)
+function Task-Category($t) {
+    $now = [DateTimeOffset]::Now
+    $dl = Parse-Date $t.deadline
+    if ($dl -and $dl -lt $now -and @('4','5','7') -notcontains [string]$t.status) { return 'overdue' }
+    $cr = Parse-Date $t.createdDate
+    $hours = CfgInt 'popup.new_hours' 24
+    if ($cr -and ($now - $cr).TotalHours -le $hours) { return 'new' }
+    if ($script:SeenNew.ContainsKey([string]$t.id)) { return 'new' }
+    if ([string]$t.status -eq '3') { return 'active' }
+    return 'old'
+}
+$script:SeenNew = @{}
+$Cat = @{
+    overdue = @{ Name = 'Просроченные';    Back = [Drawing.Color]::FromArgb(255, 214, 214); Fore = [Drawing.Color]::FromArgb(160, 0, 0) }
+    new     = @{ Name = 'Новые';           Back = [Drawing.Color]::FromArgb(214, 245, 214); Fore = [Drawing.Color]::FromArgb(0, 100, 0) }
+    active  = @{ Name = 'В работе';        Back = [Drawing.Color]::FromArgb(219, 234, 255); Fore = [Drawing.Color]::FromArgb(0, 60, 150) }
+    old     = @{ Name = 'Ждут выполнения'; Back = [Drawing.Color]::White;                   Fore = [Drawing.Color]::Black }
+}
+$CatOrder = @('overdue', 'new', 'active', 'old')
 function Creator-Name($t) { if ($t.creator -and $t.creator.name) { return [string]$t.creator.name } else { return '' } }
 
 function Start-BxTask($t) {
@@ -218,9 +242,12 @@ function Show-TaskWindow($t, [string]$header, [bool]$demo) {
     $f.Left = $Wa.Right - $f.Width - 10
     $f.Top  = [Math]::Max($Wa.Top, $Wa.Bottom - ($f.Height + 8) * ($idx + 1))
 
+    $c = $Cat[(Task-Category $t)]
     $lh = New-Object System.Windows.Forms.Label
-    $lh.Text = $header; $lh.Left = 12; $lh.Top = 10; $lh.Width = $W - 24; $lh.Height = 20
-    $lh.ForeColor = [Drawing.Color]::DimGray
+    $lh.Text = '  ' + $header + '  ·  ' + $c.Name.ToLower()
+    $lh.Left = 0; $lh.Top = 0; $lh.Width = $W; $lh.Height = 26; $lh.TextAlign = 'MiddleLeft'
+    $lh.BackColor = $c.Back; $lh.ForeColor = $c.Fore
+    $lh.Font = New-Object Drawing.Font('Segoe UI', 9, [Drawing.FontStyle]::Bold)
     $lt = New-Object System.Windows.Forms.Label
     $lt.Text = [string]$t.title; $lt.Left = 12; $lt.Top = 32; $lt.Width = $W - 24; $lt.Height = 58
     $lt.Font = New-Object Drawing.Font('Segoe UI', 11, [Drawing.FontStyle]::Bold)
@@ -259,6 +286,23 @@ function Show-TaskWindow($t, [string]$header, [bool]$demo) {
     return $f
 }
 
+function Set-Row($it, $t) {
+    # заполнить строку списка и раскрасить по категории
+    $k = Task-Category $t
+    $c = $Cat[$k]
+    $it.Tag = $t
+    $it.SubItems[1].Text = [string]$t.title
+    $it.SubItems[2].Text = (Creator-Name $t)
+    $cr = Parse-Date $t.createdDate
+    if ($cr) { $it.SubItems[3].Text = $cr.LocalDateTime.ToString('dd.MM.yyyy') } else { $it.SubItems[3].Text = '' }
+    $it.SubItems[4].Text = (Fmt-Date $t.deadline)
+    $it.SubItems[5].Text = (Status-Name $t)
+    $it.UseItemStyleForSubItems = $true
+    $it.BackColor = $c.Back
+    $it.ForeColor = $c.Fore
+    $it.Group = $it.ListView.Groups[$k]
+}
+
 function Show-TaskList($tasks, [string]$caption, [bool]$replace = $false) {
     # Одно окно со списком. Если оно уже открыто — дополняем его.
     # $replace: список полностью приводится к $tasks (лишние строки убираются).
@@ -267,7 +311,7 @@ function Show-TaskList($tasks, [string]$caption, [bool]$replace = $false) {
     $isNew = $false
     if (-not $f -or $f.IsDisposed) {
         $isNew = $true
-        $W = 620; $H = 330
+        $W = 730; $H = 360
         $f = New-Object PopupForm
         $f.FormBorderStyle = 'SizableToolWindow'
         $f.ShowInTaskbar = $false
@@ -283,10 +327,16 @@ function Show-TaskList($tasks, [string]$caption, [bool]$replace = $false) {
         $lv.Left = 8; $lv.Top = 8; $lv.Width = $W - 16; $lv.Height = $H - 70
         $lv.Anchor = 'Top,Bottom,Left,Right'
         [void]$lv.Columns.Add('№', 60)
-        [void]$lv.Columns.Add('Задача', 270)
-        [void]$lv.Columns.Add('От кого', 120)
+        [void]$lv.Columns.Add('Задача', 250)
+        [void]$lv.Columns.Add('От кого', 115)
+        [void]$lv.Columns.Add('Создана', 80)
         [void]$lv.Columns.Add('Срок', 105)
-        [void]$lv.Columns.Add('Статус', 110)
+        [void]$lv.Columns.Add('Статус', 100)
+        $lv.ShowGroups = $true
+        foreach ($k in $CatOrder) {
+            $g = New-Object System.Windows.Forms.ListViewGroup($k, $Cat[$k].Name)
+            [void]$lv.Groups.Add($g)
+        }
         $ls = New-Object System.Windows.Forms.Label
         $ls.Left = 8; $ls.Top = $H - 58; $ls.Width = $W - 16; $ls.Height = 18
         $ls.ForeColor = [Drawing.Color]::Firebrick; $ls.Anchor = 'Bottom,Left,Right'
@@ -331,12 +381,7 @@ function Show-TaskList($tasks, [string]$caption, [bool]$replace = $false) {
             $id = [string]$it.Tag.id
             if (-not $want.ContainsKey($id)) { $lv.Items.Remove($it); continue }
             # обновить данные строки (статус, срок могли измениться)
-            $t = $want[$id]
-            $it.Tag = $t
-            $it.SubItems[1].Text = [string]$t.title
-            $it.SubItems[2].Text = (Creator-Name $t)
-            $it.SubItems[3].Text = (Fmt-Date $t.deadline)
-            $it.SubItems[4].Text = (Status-Name $t)
+            Set-Row $it $want[$id]
         }
     }
     $have = @{}
@@ -345,13 +390,13 @@ function Show-TaskList($tasks, [string]$caption, [bool]$replace = $false) {
     foreach ($t in $tasks) {
         if ($have.ContainsKey([string]$t.id)) { continue }
         $it = New-Object System.Windows.Forms.ListViewItem([string]$t.id)
-        [void]$it.SubItems.Add([string]$t.title)
-        [void]$it.SubItems.Add((Creator-Name $t))
-        [void]$it.SubItems.Add((Fmt-Date $t.deadline))
-        [void]$it.SubItems.Add((Status-Name $t))
-        $it.Tag = $t
+        for ($i = 0; $i -lt 5; $i++) { [void]$it.SubItems.Add('') }
         [void]$lv.Items.Add($it)
+        Set-Row $it $t
         $added++
+    }
+    foreach ($g in $lv.Groups) {
+        $g.Header = $Cat[$g.Name].Name + ' (' + $g.Items.Count + ')'
     }
     $lv.EndUpdate()
     if ($replace -and $lv.Items.Count -eq 0) { $f.Close(); return }
@@ -384,7 +429,7 @@ function Show-Existing([bool]$refresh = $false) {
     # $refresh: только обновить уже открытый список, не открывать новый
     if ($refresh -and (-not $script:ListForm -or $script:ListForm.IsDisposed)) { return }
     $sts = @()
-    foreach ($s in ((Cfg 'bitrix.existing_statuses' '1,2') -split '[,; ]+')) { if ($s -match '^\d+$') { $sts += [int]$s } }
+    foreach ($s in ((Cfg 'bitrix.existing_statuses' '1,2,3') -split '[,; ]+')) { if ($s -match '^\d+$') { $sts += [int]$s } }
     if ($sts.Count -eq 0) { return }
     $tasks = Get-MyTasks @{ REAL_STATUS = $sts }
     $onScreen = @{}
@@ -418,6 +463,7 @@ function Do-Check([bool]$withExisting) {
             if ($new.Count) {
                 $mx = ($new | ForEach-Object { [int]$_.id } | Measure-Object -Maximum).Maximum
                 if ($mx -gt $script:LastId) { $script:LastId = [int]$mx; Save-LastId $script:LastId }
+                foreach ($t in $new) { $script:SeenNew[[string]$t.id] = 1 }
                 Write-Log ('Новых задач: ' + $new.Count)
                 Show-New $new
             }
@@ -447,6 +493,7 @@ function Demo-Task {
         id = 12345; title = 'Пример: подготовить счёт клиенту по заявке с сайта'
         creator = [pscustomobject]@{ name = 'Иван Петров' }
         deadline = (Get-Date).AddDays(1).ToString('yyyy-MM-ddT18:00:00'); status = '2'
+        createdDate = (Get-Date).ToString('yyyy-MM-ddTHH:mm:ss')
     }
 }
 
