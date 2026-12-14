@@ -186,7 +186,16 @@ $CatOrder = @('overdue', 'new', 'active', 'old')
 function Creator-Name($t) { if ($t.creator -and $t.creator.name) { return [string]$t.creator.name } else { return '' } }
 
 function Start-BxTask($t) {
-    Invoke-Bx 'tasks.task.start' @{ taskId = [int]$t.id } | Out-Null
+    if ([string]$t.status -eq '3') { throw 'уже в работе' }
+    try {
+        Invoke-Bx 'tasks.task.start' @{ taskId = [int]$t.id } | Out-Null
+    } catch {
+        $m = $_.Exception.Message
+        if ($m -match 'не доступно|not available|ACTION_NOT_ALLOWED') {
+            throw 'Битрикс не разрешает начать: вы не ответственный или задача уже начата'
+        }
+        throw $m
+    }
     Write-Log ('Начата задача #' + $t.id)
 }
 
@@ -260,6 +269,7 @@ function Show-TaskWindow($t, [string]$header, [bool]$demo) {
     $ls.Left = 12; $ls.Top = 116; $ls.Width = $W - 24; $ls.Height = 20; $ls.ForeColor = [Drawing.Color]::Firebrick
 
     $bStart = New-Btn 'Начать' 12 150 120
+    if ([string]$t.status -eq '3') { $bStart.Text = 'Уже в работе'; $bStart.Enabled = $false }
     $bOpen  = New-Btn 'Открыть' 140 150 120
     $bClose = New-Btn 'Закрыть' 268 150 120
     $data = @{ Form = $f; Task = $t; Demo = $demo; Status = $ls }
@@ -311,7 +321,7 @@ function Show-TaskList($tasks, [string]$caption, [bool]$replace = $false) {
     $isNew = $false
     if (-not $f -or $f.IsDisposed) {
         $isNew = $true
-        $W = 730; $H = 360
+        $W = 740; $H = 360
         $f = New-Object PopupForm
         $f.FormBorderStyle = 'SizableToolWindow'
         $f.ShowInTaskbar = $false
@@ -327,11 +337,11 @@ function Show-TaskList($tasks, [string]$caption, [bool]$replace = $false) {
         $lv.Left = 8; $lv.Top = 8; $lv.Width = $W - 16; $lv.Height = $H - 70
         $lv.Anchor = 'Top,Bottom,Left,Right'
         [void]$lv.Columns.Add('№', 60)
-        [void]$lv.Columns.Add('Задача', 250)
+        [void]$lv.Columns.Add('Задача', 235)
         [void]$lv.Columns.Add('От кого', 115)
         [void]$lv.Columns.Add('Создана', 80)
         [void]$lv.Columns.Add('Срок', 105)
-        [void]$lv.Columns.Add('Статус', 100)
+        [void]$lv.Columns.Add('Статус', 120)
         $lv.ShowGroups = $true
         foreach ($k in $CatOrder) {
             $g = New-Object System.Windows.Forms.ListViewGroup($k, $Cat[$k].Name)
@@ -352,12 +362,16 @@ function Show-TaskList($tasks, [string]$caption, [bool]$replace = $false) {
             $d = $this.Tag
             $sel = @($d.List.SelectedItems)
             if ($sel.Count -eq 0) { $d.Status.Text = 'Выберите задачу в списке (можно несколько через Ctrl).'; return }
-            $errs = @()
+            $errs = @(); $skipped = @()
             foreach ($it in $sel) {
+                if ([string]$it.Tag.status -eq '3') { $skipped += ('#' + $it.Tag.id); continue }
                 try { Start-BxTask $it.Tag; $d.List.Items.Remove($it) }
                 catch { $errs += ('#' + $it.Tag.id + ': ' + $_.Exception.Message); Write-Log ('Ошибка: ' + $_.Exception.Message + ' (задача #' + $it.Tag.id + ')') }
             }
-            if ($errs.Count) { $d.Status.Text = 'Не получилось — ' + ($errs -join '; ') } else { $d.Status.Text = '' }
+            $msg = @()
+            if ($skipped.Count) { $msg += ('Уже в работе: ' + ($skipped -join ', ')) }
+            if ($errs.Count) { $msg += ('Не получилось — ' + ($errs -join '; ')) }
+            $d.Status.Text = ($msg -join '.  ')
             if ($d.List.Items.Count -eq 0 -and $errs.Count -eq 0) { $d.Form.Close() }
         })
         $openSel = {
