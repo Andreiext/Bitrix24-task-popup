@@ -1,6 +1,8 @@
 ﻿# Всплывающие окна о задачах Битрикс24 (Exterior SRL)
-# Запуск: start.bat (работает в фоне, значок возле часов), test.bat (пример окна)
-param([switch]$Test)
+# Запуск: Bitrix24Tasks.exe (работает в фоне, значок возле часов)
+# Ярлык на рабочий стол и автозапуск: CreateShortcut.bat
+# © 2026 Andrei Chiru
+param([switch]$Test, [switch]$Install)
 
 $ErrorActionPreference = 'Stop'
 $Dir        = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -103,7 +105,8 @@ function Invoke-Bx([string]$method, $params) {
                 if ($j.error_description) { $desc = $j.error_description } elseif ($j.error) { $desc = $j.error }
             } catch {}
         }
-        throw ($method + ': ' + $desc)
+        $desc = $desc -replace '^Исключение при вызове "\w+" с "\d+" аргументами:\s*', '' -replace '^Exception calling "\w+" with "\d+" argument\(s\):\s*', ''
+        throw ($method + ': ' + $desc.Trim('"', ' '))
     } finally { $wc.Dispose() }
     $obj = $resp | ConvertFrom-Json
     if ($obj.error) { throw ($method + ': ' + $obj.error_description) }
@@ -457,6 +460,7 @@ function Show-Existing([bool]$refresh = $false) {
 
 $script:Busy = $false
 $script:ErrShown = $false
+$script:ErrCount = 0
 function Do-Check([bool]$withExisting) {
     if ($script:Busy) { return }
     $script:Busy = $true
@@ -486,17 +490,20 @@ function Do-Check([bool]$withExisting) {
             if ($withExisting) { Show-Existing $false }   # запуск / «Проверить сейчас»: открыть список
             else { Show-Existing $true }                 # плановая проверка: обновить открытый список
         }
-        if ($script:ErrShown) { Write-Log 'Связь восстановлена' }
+        if ($script:ErrCount -gt 0) { Write-Log 'Связь восстановлена' }
+        $script:ErrCount = 0
         $script:ErrShown = $false
         if ($script:Tray) { $script:Tray.Text = 'Задачи Битрикс24 — работает' }
     } catch {
         $m = $_.Exception.Message
+        $script:ErrCount++
         Write-Log ('Ошибка: ' + $m)
-        if ($script:Tray -and -not $script:ErrShown) {
+        # короткие обрывы связи (до 3 проверок подряд) не показываем
+        if ($script:Tray -and -not $script:ErrShown -and $script:ErrCount -ge 3) {
             $script:Tray.Text = 'Задачи Битрикс24 — ошибка (см. popup.log)'
-            $script:Tray.ShowBalloonTip(8000, 'Задачи Битрикс24', $m, [System.Windows.Forms.ToolTipIcon]::Warning)
+            $script:Tray.ShowBalloonTip(8000, 'Задачи Битрикс24: нет связи', $m, [System.Windows.Forms.ToolTipIcon]::Warning)
+            $script:ErrShown = $true
         }
-        $script:ErrShown = $true
     } finally {
         $script:Busy = $false
     }
@@ -511,7 +518,38 @@ function Demo-Task {
     }
 }
 
-# ---------------- Пример окна (test.bat) ----------------
+# ---------------- Ярлыки (CreateShortcut.bat) ----------------
+if ($Install) {
+    $title = 'Задачи Битрикс24'
+    $exe = Join-Path $Dir 'Bitrix24Tasks.exe'
+    if (-not (Test-Path $exe)) {
+        [System.Windows.Forms.MessageBox]::Show("Не найден файл Bitrix24Tasks.exe в папке`n$Dir", $title, 'OK', 'Error') | Out-Null
+        exit 1
+    }
+    function New-Lnk([string]$folder) {
+        $sh = New-Object -ComObject WScript.Shell
+        $l = $sh.CreateShortcut((Join-Path $folder 'Задачи Битрикс24.lnk'))
+        $l.TargetPath = $exe
+        $l.WorkingDirectory = $Dir
+        $l.IconLocation = $exe + ',0'
+        $l.Description = 'Всплывающие окна задач Битрикс24'
+        $l.Save()
+    }
+    try {
+        New-Lnk ([Environment]::GetFolderPath('Desktop'))
+        $a = [System.Windows.Forms.MessageBox]::Show("Ярлык «$title» создан на рабочем столе.`n`nЗапускать программу автоматически при включении компьютера?", $title, 'YesNo', 'Question')
+        if ($a -eq 'Yes') {
+            New-Lnk ([Environment]::GetFolderPath('Startup'))
+            [System.Windows.Forms.MessageBox]::Show('Готово: программа будет запускаться сама после входа в Windows.', $title, 'OK', 'Information') | Out-Null
+        }
+    } catch {
+        [System.Windows.Forms.MessageBox]::Show('Не удалось создать ярлык: ' + $_.Exception.Message, $title, 'OK', 'Error') | Out-Null
+        exit 1
+    }
+    exit 0
+}
+
+# ---------------- Пример окна ----------------
 if ($Test) {
     try { $script:Cfg = Read-Config } catch { $script:Cfg = @{} }
     $f = Show-TaskWindow (Demo-Task) 'Новая задача (ПРИМЕР)' $true
